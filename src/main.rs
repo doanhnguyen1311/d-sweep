@@ -15,21 +15,27 @@ use std::{
 
 use ai::AiFile;
 use config::AiSettings;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32, RichText, Stroke};
 use scanner::{FileEntry, ScanOptions, ScanResult};
 use storage::HddMount;
 use update::ReleaseInfo;
 
 const ACCENT: Color32 = Color32::from_rgb(255, 82, 45);
-const BG: Color32 = Color32::from_rgb(20, 22, 24);
-const PANEL: Color32 = Color32::from_rgb(29, 32, 35);
-const MUTED: Color32 = Color32::from_rgb(159, 166, 173);
+const ACCENT_SOFT: Color32 = Color32::from_rgb(74, 37, 30);
+const BG: Color32 = Color32::from_rgb(13, 16, 18);
+const PANEL: Color32 = Color32::from_rgb(20, 24, 27);
+const CARD: Color32 = Color32::from_rgb(25, 30, 34);
+const BORDER: Color32 = Color32::from_rgb(48, 55, 60);
+const MUTED: Color32 = Color32::from_rgb(143, 153, 160);
+const TEXT: Color32 = Color32::from_rgb(238, 241, 242);
+const WARNING: Color32 = Color32::from_rgb(245, 184, 72);
+const SUCCESS: Color32 = Color32::from_rgb(83, 201, 140);
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("io.github.doanhnguyen1311.dsweep")
-            .with_inner_size([1180.0, 760.0])
+            .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([820.0, 540.0]),
         ..Default::default()
     };
@@ -114,10 +120,27 @@ impl DSweepApp {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG;
         visuals.window_fill = PANEL;
+        visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
+        visuals.override_text_color = Some(TEXT);
         visuals.selection.bg_fill = ACCENT;
+        visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
         visuals.widgets.active.bg_fill = ACCENT;
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(70, 47, 42);
+        visuals.widgets.active.corner_radius = egui::CornerRadius::same(8);
+        visuals.widgets.hovered.bg_fill = ACCENT_SOFT;
+        visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(8);
+        visuals.widgets.inactive.weak_bg_fill = CARD;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+        visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(8);
+        visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(8);
         cc.egui_ctx.set_visuals(visuals);
+
+        let mut style = (*cc.egui_ctx.style()).clone();
+        style.spacing.item_spacing = egui::vec2(10.0, 10.0);
+        style.spacing.button_padding = egui::vec2(12.0, 8.0);
+        if let Some(font) = style.text_styles.get_mut(&egui::TextStyle::Heading) {
+            font.size = 28.0;
+        }
+        cc.egui_ctx.set_style(style);
 
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -543,142 +566,295 @@ impl DSweepApp {
         };
     }
 
+    fn filter_count(&self, filter: Filter) -> usize {
+        self.files
+            .iter()
+            .filter(|file| match filter {
+                Filter::All => true,
+                Filter::Hidden => file.hidden,
+                Filter::Logs => file.log,
+                Filter::Cache => file.cache,
+                Filter::Large => file.large,
+            })
+            .count()
+    }
+
     fn sidebar(&mut self, ctx: &egui::Context) {
         egui::SidePanel::left("filters")
             .resizable(false)
-            .default_width(190.0)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(18))
+            .exact_width(212.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::symmetric(18, 20))
+                    .stroke(Stroke::new(1.0_f32, BORDER)),
+            )
             .show(ctx, |ui| {
-                ui.label(RichText::new("DS").size(30.0).strong().color(ACCENT));
-                ui.label(RichText::new("Sweep safely.").size(18.0).strong());
-                ui.add_space(22.0);
-                ui.label(RichText::new("VIEW").small().color(MUTED));
-                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    egui::Frame::new()
+                        .fill(ACCENT)
+                        .corner_radius(10)
+                        .inner_margin(8)
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("DS")
+                                    .size(18.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                        });
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("DSweep").size(19.0).strong());
+                        ui.label(RichText::new("Storage radar").small().color(MUTED));
+                    });
+                });
+
+                ui.add_space(28.0);
+                section_label(ui, "LIBRARY");
+                ui.add_space(4.0);
                 for (filter, label) in Filter::ALL {
-                    if ui.selectable_label(self.filter == filter, label).clicked() {
+                    let active = self.filter == filter;
+                    let response = egui::Frame::new()
+                        .fill(if active {
+                            ACCENT_SOFT
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let dot = ui.allocate_space(egui::vec2(8.0, 8.0)).1;
+                                ui.painter().circle_filled(
+                                    dot.center(),
+                                    3.5,
+                                    if active { ACCENT } else { MUTED },
+                                );
+                                ui.label(RichText::new(label).strong().color(if active {
+                                    TEXT
+                                } else {
+                                    MUTED
+                                }));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(self.filter_count(filter).to_string())
+                                                .monospace()
+                                                .small()
+                                                .color(if active { ACCENT } else { MUTED }),
+                                        );
+                                    },
+                                );
+                            });
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if response.clicked() {
                         self.filter = filter;
                         self.refresh_visible();
                     }
                 }
 
-                ui.add_space(24.0);
-                ui.label(RichText::new("SCAN TOTAL").small().color(MUTED));
-                ui.label(
-                    RichText::new(human_size(self.total_bytes))
-                        .size(24.0)
-                        .strong(),
-                );
-                ui.label(format!("{} files", self.scanned_files));
-                if self.errors > 0 {
-                    ui.colored_label(
-                        Color32::from_rgb(245, 184, 72),
-                        format!("{} unreadable", self.errors),
-                    );
-                }
-
-                ui.add_space(24.0);
-                ui.label(RichText::new("TOOLS").small().color(MUTED));
-                if ui.button("AI settings").clicked() {
-                    self.ai_settings_draft = self.ai_settings.clone();
-                    self.ai_key_input.clear();
-                    self.show_ai_settings = true;
-                    if self.ai_config_task.is_none() {
-                        self.start_key_status_check();
-                    }
-                }
-                if ui
-                    .add_enabled(
-                        !self.files.is_empty() && self.ai_config_task.is_none(),
-                        egui::Button::new("Ask AI"),
-                    )
-                    .clicked()
-                {
-                    self.show_ai_advisor = true;
-                }
-
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new(format!("v{} / Rust / Linux", env!("CARGO_PKG_VERSION")))
+                        RichText::new(format!("v{}  /  Rust + egui", env!("CARGO_PKG_VERSION")))
                             .small()
                             .color(MUTED),
                     );
+                    ui.add_space(8.0);
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 36.0],
+                            egui::Button::new("AI settings"),
+                        )
+                        .clicked()
+                    {
+                        self.ai_settings_draft = self.ai_settings.clone();
+                        self.ai_key_input.clear();
+                        self.show_ai_settings = true;
+                        if self.ai_config_task.is_none() {
+                            self.start_key_status_check();
+                        }
+                    }
+                    let ai_enabled = !self.files.is_empty() && self.ai_config_task.is_none();
+                    let width = ui.available_width();
+                    let ai_button = if ai_enabled {
+                        egui::Button::new("Open AI advisor").fill(ACCENT)
+                    } else {
+                        egui::Button::new("AI advisor after scan")
+                    }
+                    .min_size(egui::vec2(width, 38.0));
+                    if ui.add_enabled(ai_enabled, ai_button).clicked() {
+                        self.show_ai_advisor = true;
+                    }
+                    ui.add_space(18.0);
+                    section_label(ui, "TOOLS");
                 });
             });
     }
 
     fn main_panel(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(22))
+            .frame(
+                egui::Frame::new()
+                    .fill(BG)
+                    .inner_margin(egui::Margin::symmetric(24, 20)),
+            )
             .show(ctx, |ui| {
+                paint_background_grid(ui);
+
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.heading("Disk cleanup without guesswork");
                         ui.label(
-                            RichText::new("Inspect first. Move only selected files to Trash.")
-                                .color(MUTED),
+                            RichText::new("STORAGE OVERVIEW")
+                                .small()
+                                .strong()
+                                .color(ACCENT),
+                        );
+                        ui.heading("See what is taking space.");
+                        ui.label(
+                            RichText::new(
+                                "Scan locally. Review clearly. Move only selected files to Trash.",
+                            )
+                            .color(MUTED),
                         );
                     });
-                });
-                ui.add_space(18.0);
-
-                ui.label(RichText::new("Folder to scan").strong());
-                ui.horizontal(|ui| {
-                    let scanning = self.scan.is_some() || self.pending_scan.is_some();
-                    let path_width = (ui.available_width() - 190.0).max(180.0);
-                    ui.add_enabled(
-                        !scanning,
-                        egui::TextEdit::singleline(&mut self.root_input).desired_width(path_width),
-                    );
-                    if ui
-                        .add_enabled(!scanning, egui::Button::new("Home"))
-                        .clicked()
-                        && let Some(home) = std::env::var_os("HOME")
-                    {
-                        self.root_input = PathBuf::from(home).display().to_string();
-                    }
-                    let scan_label = if self.pending_scan.is_some() {
-                        "Confirm HDD"
-                    } else if self.scan.is_some() {
-                        "Scanning..."
-                    } else {
-                        "Scan now"
-                    };
-                    if ui
-                        .add_enabled(!scanning, egui::Button::new(scan_label).fill(ACCENT))
-                        .clicked()
-                    {
-                        self.request_scan();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Large file threshold:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.threshold_mb)
-                            .range(1..=1_000_000)
-                            .suffix(" MB"),
-                    );
-                    ui.label(
-                        RichText::new("Applied on the next scan")
-                            .small()
-                            .color(MUTED),
-                    );
-                    ui.separator();
-                    ui.add_enabled_ui(self.scan.is_none() && self.pending_scan.is_none(), |ui| {
-                        ui.checkbox(&mut self.multithreaded, "Multithreaded scan");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                        let (label, color) = if self.scan.is_some() {
+                            ("SCANNING", WARNING)
+                        } else if self.files.is_empty() {
+                            ("READY", MUTED)
+                        } else {
+                            ("SCAN COMPLETE", SUCCESS)
+                        };
+                        status_pill(ui, label, color);
                     });
                 });
+                ui.add_space(16.0);
 
-                ui.add_space(14.0);
-                ui.separator();
-                ui.add_space(10.0);
+                self.update_banner(ui);
+
+                let visible_bytes = self
+                    .visible
+                    .iter()
+                    .map(|&index| self.files[index].size)
+                    .sum();
+                let selected_bytes = self.selected_size();
+                ui.columns(3, |columns| {
+                    metric_card(
+                        &mut columns[0],
+                        "SCANNED",
+                        &human_size(self.total_bytes),
+                        &format!("{} files indexed", self.scanned_files),
+                        ACCENT,
+                    );
+                    metric_card(
+                        &mut columns[1],
+                        "IN CURRENT VIEW",
+                        &human_size(visible_bytes),
+                        &format!("{} matching files", self.visible.len()),
+                        WARNING,
+                    );
+                    metric_card(
+                        &mut columns[2],
+                        "SELECTED",
+                        &human_size(selected_bytes),
+                        &format!("{} ready for Trash", self.selected.len()),
+                        SUCCESS,
+                    );
+                });
+                ui.add_space(12.0);
+
+                egui::Frame::new()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(12)
+                    .inner_margin(16)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("SCAN TARGET").small().strong().color(MUTED),
+                                );
+                                ui.label(
+                                    RichText::new("Choose where DSweep should look")
+                                        .size(16.0)
+                                        .strong(),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.add_enabled_ui(
+                                        self.scan.is_none() && self.pending_scan.is_none(),
+                                        |ui| {
+                                            ui.checkbox(&mut self.multithreaded, "Multithreaded");
+                                        },
+                                    );
+                                    ui.separator();
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.threshold_mb)
+                                            .range(1..=1_000_000)
+                                            .suffix(" MB"),
+                                    );
+                                    ui.label(RichText::new("Large at").small().color(MUTED));
+                                },
+                            );
+                        });
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            let scanning = self.scan.is_some() || self.pending_scan.is_some();
+                            let path_width = (ui.available_width() - 192.0).max(180.0);
+                            ui.add_enabled(
+                                !scanning,
+                                egui::TextEdit::singleline(&mut self.root_input)
+                                    .desired_width(path_width)
+                                    .hint_text("/home/user"),
+                            );
+                            if ui
+                                .add_enabled(!scanning, egui::Button::new("Home"))
+                                .clicked()
+                                && let Some(home) = std::env::var_os("HOME")
+                            {
+                                self.root_input = PathBuf::from(home).display().to_string();
+                            }
+                            let scan_label = if self.pending_scan.is_some() {
+                                "Confirm HDD"
+                            } else if self.scan.is_some() {
+                                "Scanning..."
+                            } else {
+                                "Start scan"
+                            };
+                            if ui
+                                .add_enabled(
+                                    !scanning,
+                                    egui::Button::new(scan_label)
+                                        .fill(ACCENT)
+                                        .min_size(egui::vec2(102.0, 34.0)),
+                                )
+                                .clicked()
+                            {
+                                self.request_scan();
+                            }
+                        });
+                    });
+                ui.add_space(16.0);
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} results", self.visible.len())).strong());
-                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("SCAN RESULTS").small().strong().color(ACCENT));
+                        ui.label(
+                            RichText::new(format!("{} files in view", self.visible.len()))
+                                .size(18.0)
+                                .strong(),
+                        );
+                    });
                     let search_response = ui.add(
                         egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("Filter by path...")
-                            .desired_width(260.0),
+                            .hint_text("Search paths...")
+                            .desired_width(240.0),
                     );
                     if search_response.changed() {
                         self.refresh_visible();
@@ -686,61 +862,174 @@ impl DSweepApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let count = self.selected.len();
                         let size = human_size(self.selected_size());
-                        if ui
-                            .add_enabled(
-                                count > 0,
-                                egui::Button::new(format!("Move {count} to Trash / {size}"))
-                                    .fill(ACCENT),
-                            )
-                            .clicked()
-                        {
+                        let button = if count > 0 {
+                            egui::Button::new(format!("Move {count} to Trash  /  {size}"))
+                                .fill(ACCENT)
+                        } else {
+                            egui::Button::new("Select files to move to Trash")
+                        };
+                        if ui.add_enabled(count > 0, button).clicked() {
                             self.confirm_trash = true;
                         }
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(10.0);
+
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        let compact = ui.available_width() < 620.0;
+                        ui.horizontal(|ui| {
+                            ui.add_space(30.0);
+                            ui.label(RichText::new("FILE").small().strong().color(MUTED));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.add_sized(
+                                        [88.0, 18.0],
+                                        egui::Label::new(
+                                            RichText::new("SIZE").small().strong().color(MUTED),
+                                        ),
+                                    );
+                                    if !compact {
+                                        ui.add_sized(
+                                            [100.0, 18.0],
+                                            egui::Label::new(
+                                                RichText::new("TYPE").small().strong().color(MUTED),
+                                            ),
+                                        );
+                                        ui.add_sized(
+                                            [100.0, 18.0],
+                                            egui::Label::new(
+                                                RichText::new("WEIGHT")
+                                                    .small()
+                                                    .strong()
+                                                    .color(MUTED),
+                                            ),
+                                        );
+                                    }
+                                },
+                            );
+                        });
+                    });
+                ui.add_space(4.0);
 
                 let files = &self.files;
                 let visible = &self.visible;
                 let selected = &mut self.selected;
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show_rows(ui, 38.0, visible.len(), |ui, rows| {
-                        for row in rows {
-                            let file = &files[visible[row]];
-                            let path = file.path.clone();
-                            let size = file.size;
-                            let tags = file_tags(file);
-                            let mut checked = selected.contains(&path);
-                            ui.horizontal(|ui| {
-                                if ui.checkbox(&mut checked, "").changed() {
-                                    if checked {
-                                        selected.insert(path.clone());
-                                    } else {
-                                        selected.remove(&path);
-                                    }
-                                }
-                                ui.label(
-                                    RichText::new(human_size(size))
-                                        .monospace()
-                                        .strong()
-                                        .color(ACCENT),
-                                );
-                                ui.label(RichText::new(tags).small().color(MUTED));
-                                ui.add(
-                                    egui::Label::new(path.display().to_string())
-                                        .truncate()
-                                        .selectable(true),
-                                );
-                            });
-                            ui.separator();
-                        }
-                    });
+                let largest = visible
+                    .iter()
+                    .map(|&index| files[index].size)
+                    .max()
+                    .unwrap_or(1);
+                if visible.is_empty() {
+                    empty_results(ui, self.scan.is_some());
+                } else {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show_rows(ui, 56.0, visible.len(), |ui, rows| {
+                            for row in rows {
+                                let file = &files[visible[row]];
+                                let path = file.path.clone();
+                                let size = file.size;
+                                let tags = file_tags(file);
+                                let mut checked = selected.contains(&path);
+                                let row_fill = if checked { ACCENT_SOFT } else { CARD };
+                                egui::Frame::new()
+                                    .fill(row_fill)
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if checked { ACCENT } else { BORDER },
+                                    ))
+                                    .corner_radius(8)
+                                    .inner_margin(egui::Margin::symmetric(10, 7))
+                                    .show(ui, |ui| {
+                                        let compact = ui.available_width() < 620.0;
+                                        ui.horizontal(|ui| {
+                                            if ui.checkbox(&mut checked, "").changed() {
+                                                if checked {
+                                                    selected.insert(path.clone());
+                                                } else {
+                                                    selected.remove(&path);
+                                                }
+                                            }
+                                            let reserved = if compact { 105.0 } else { 320.0 };
+                                            let path_width =
+                                                (ui.available_width() - reserved).max(120.0);
+                                            ui.allocate_ui(egui::vec2(path_width, 38.0), |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(file_name(&path))
+                                                                .strong(),
+                                                        )
+                                                        .truncate()
+                                                        .selectable(true),
+                                                    );
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(parent_path(&path))
+                                                                .small()
+                                                                .color(MUTED),
+                                                        )
+                                                        .truncate()
+                                                        .selectable(true),
+                                                    );
+                                                });
+                                            });
+                                            if !compact {
+                                                ui.add(
+                                                    egui::ProgressBar::new(
+                                                        size as f32 / largest as f32,
+                                                    )
+                                                    .desired_width(90.0)
+                                                    .fill(file_color(file)),
+                                                );
+                                                tag_badge(
+                                                    ui,
+                                                    if tags.is_empty() { "OTHER" } else { &tags },
+                                                    file_color(file),
+                                                );
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.add_sized(
+                                                        [88.0, 24.0],
+                                                        egui::Label::new(
+                                                            RichText::new(human_size(size))
+                                                                .monospace()
+                                                                .strong()
+                                                                .color(TEXT),
+                                                        ),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    });
+                                ui.add_space(4.0);
+                            }
+                        });
+                }
 
-                ui.separator();
-                ui.label(RichText::new(&self.status).small().color(MUTED));
+                ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let color = if self.errors > 0 { WARNING } else { SUCCESS };
+                            let rect = ui.allocate_space(egui::vec2(8.0, 8.0)).1;
+                            ui.painter().circle_filled(rect.center(), 3.0, color);
+                            ui.label(RichText::new(&self.status).small().color(MUTED));
+                        });
+                    });
                 if let Some(message) = &self.update_message {
-                    ui.label(RichText::new(message).small().color(MUTED));
+                    ui.colored_label(WARNING, RichText::new(message).small());
                 }
             });
     }
@@ -752,14 +1041,28 @@ impl DSweepApp {
         egui::Window::new("Move files to Trash?")
             .collapsible(false)
             .resizable(false)
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(14)
+                    .inner_margin(20),
+            )
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(format!(
-                    "{} selected file(s), {} total.",
-                    self.selected.len(),
-                    human_size(self.selected_size())
-                ));
-                ui.label("Files remain recoverable from the desktop Trash.");
+                ui.label(RichText::new("FINAL REVIEW").small().strong().color(ACCENT));
+                ui.label(
+                    RichText::new(format!(
+                        "{} files  /  {}",
+                        self.selected.len(),
+                        human_size(self.selected_size())
+                    ))
+                    .size(24.0)
+                    .strong(),
+                );
+                ui.label(
+                    RichText::new("Files remain recoverable from the desktop Trash.").color(MUTED),
+                );
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
@@ -783,12 +1086,37 @@ impl DSweepApp {
         egui::Window::new("HDD detected")
             .collapsible(false)
             .resizable(false)
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0_f32, WARNING))
+                    .corner_radius(14)
+                    .inner_margin(20),
+            )
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label("Do you want DSweep to scan these HDD mount(s)?");
+                ui.label(
+                    RichText::new("ROTATIONAL STORAGE")
+                        .small()
+                        .strong()
+                        .color(WARNING),
+                );
+                ui.label(RichText::new("HDD mounts detected").size(23.0).strong());
+                ui.label(
+                    RichText::new("Choose whether these slower drives should be included.")
+                        .color(MUTED),
+                );
                 ui.add_space(8.0);
                 for hdd in &pending.hdds {
-                    ui.label(format!("{} ({})", hdd.mount_point.display(), hdd.device));
+                    egui::Frame::new()
+                        .fill(CARD)
+                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .corner_radius(8)
+                        .inner_margin(10)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(hdd.mount_point.display().to_string()).strong());
+                            ui.label(RichText::new(&hdd.device).small().monospace().color(MUTED));
+                        });
                 }
                 ui.add_space(8.0);
                 ui.label(
@@ -833,22 +1161,39 @@ impl DSweepApp {
             .collapsible(false)
             .resizable(true)
             .default_width(520.0)
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(14)
+                    .inner_margin(20),
+            )
             .show(ctx, |ui| {
-                ui.label("Connect your own OpenAI-compatible provider or private proxy.");
-                ui.add_space(8.0);
-                ui.label(RichText::new("Base URL / proxy").strong());
+                ui.label(
+                    RichText::new("PRIVATE AI CONNECTION")
+                        .small()
+                        .strong()
+                        .color(ACCENT),
+                );
+                ui.label(RichText::new("Provider settings").size(23.0).strong());
+                ui.label(
+                    RichText::new("Connect your own OpenAI-compatible provider or private proxy.")
+                        .color(MUTED),
+                );
+                ui.add_space(14.0);
+                section_label(ui, "BASE URL / PROXY");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.ai_settings_draft.base_url)
                         .desired_width(f32::INFINITY)
                         .hint_text("https://api.openai.com/v1"),
                 );
-                ui.label(RichText::new("Model").strong());
+                section_label(ui, "MODEL");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.ai_settings_draft.model)
                         .desired_width(f32::INFINITY)
                         .hint_text("Provider model ID"),
                 );
-                ui.label(RichText::new("API key").strong());
+                section_label(ui, "API KEY");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.ai_key_input)
                         .password(true)
@@ -894,54 +1239,86 @@ impl DSweepApp {
         }
     }
 
-    fn ai_advisor_window(&mut self, ctx: &egui::Context) {
+    fn ai_advisor_panel(&mut self, ctx: &egui::Context) {
         if !self.show_ai_advisor {
             return;
         }
 
-        let mut open = true;
-        egui::Window::new("Ask AI about scan results")
-            .open(&mut open)
-            .collapsible(false)
+        egui::SidePanel::right("ai_advisor")
             .resizable(true)
-            .default_size([680.0, 520.0])
+            .default_width(340.0)
+            .width_range(280.0..=480.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(18),
+            )
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("AI ADVISOR").small().strong().color(ACCENT));
+                        ui.label(RichText::new("Ask about this scan").size(20.0).strong());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                        if ui.button("Close").clicked() {
+                            self.show_ai_advisor = false;
+                        }
+                    });
+                });
+                ui.add_space(12.0);
+                egui::Frame::new()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(10)
+                    .inner_margin(12)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("PRIVACY").small().strong().color(SUCCESS));
+                        ui.label(
+                            RichText::new("Metadata only. No file contents. No automatic actions.")
+                                .small()
+                                .color(MUTED),
+                        );
+                    });
+                ui.add_space(12.0);
                 if self.ai_request.is_some() {
-                    ui.label(&self.ai_request_summary);
+                    ui.label(RichText::new(&self.ai_request_summary).small().color(MUTED));
                 } else {
                     let count = if self.selected.is_empty() {
                         self.visible.len().min(100)
                     } else {
                         self.selected.len().min(100)
                     };
-                    ui.label(format!(
-                        "Ready to send metadata for {count} {} file(s) to {}, never file contents.",
-                        if self.selected.is_empty() {
-                            "visible"
-                        } else {
-                            "selected"
-                        },
-                        self.ai_settings.base_url
-                    ));
-                }
-                ui.label(
-                    RichText::new("AI advice is informational and cannot select or delete files.")
+                    ui.label(
+                        RichText::new(format!(
+                            "Ready: {count} {} file(s) to {}",
+                            if self.selected.is_empty() {
+                                "visible"
+                            } else {
+                                "selected"
+                            },
+                            self.ai_settings.base_url
+                        ))
                         .small()
                         .color(MUTED),
-                );
+                    );
+                }
                 ui.add_space(8.0);
+                ui.label(RichText::new("QUESTION").small().strong().color(MUTED));
                 ui.add_enabled(
                     self.ai_request.is_none(),
                     egui::TextEdit::multiline(&mut self.ai_question)
                         .desired_width(f32::INFINITY)
-                        .desired_rows(3),
+                        .desired_rows(5),
                 );
                 if ui
                     .add_enabled(
                         self.ai_request.is_none()
                             && self.ai_config_task.is_none()
                             && !self.files.is_empty(),
-                        egui::Button::new("Ask AI").fill(ACCENT),
+                        egui::Button::new("Ask AI")
+                            .fill(ACCENT)
+                            .min_size(egui::vec2(ui.available_width(), 38.0)),
                     )
                     .clicked()
                 {
@@ -954,19 +1331,28 @@ impl DSweepApp {
                     });
                 }
                 if !self.ai_answer.is_empty() {
-                    ui.separator();
+                    ui.add_space(10.0);
+                    section_label(ui, "ADVICE");
                     ui.label(RichText::new(&self.ai_request_summary).small().color(MUTED));
                     egui::ScrollArea::vertical()
-                        .max_height(300.0)
+                        .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.add(egui::Label::new(&self.ai_answer).wrap().selectable(true));
+                            egui::Frame::new()
+                                .fill(CARD)
+                                .stroke(Stroke::new(1.0_f32, BORDER))
+                                .corner_radius(10)
+                                .inner_margin(12)
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(&self.ai_answer).wrap().selectable(true),
+                                    );
+                                });
                         });
                 }
             });
-        self.show_ai_advisor = open;
     }
 
-    fn update_prompt_window(&mut self, ctx: &egui::Context) {
+    fn update_banner(&mut self, ui: &mut egui::Ui) {
         if !self.show_update_prompt {
             return;
         }
@@ -975,41 +1361,44 @@ impl DSweepApp {
             return;
         };
 
-        egui::Window::new("DSweep update available")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label(format!(
-                    "DSweep {} is available. You are running {}.",
-                    release.version,
-                    env!("CARGO_PKG_VERSION")
-                ));
-                ui.hyperlink_to("View release notes", &release.page_url);
-                ui.add_space(10.0);
-                ui.checkbox(
-                    &mut self.install_update_selected,
-                    format!("Install DSweep {} now", release.version),
-                );
-                ui.label(
-                    RichText::new("Nothing is downloaded unless this box is checked.")
-                        .small()
-                        .color(MUTED),
-                );
-                ui.add_space(12.0);
+        egui::Frame::new()
+            .fill(Color32::from_rgb(43, 35, 21))
+            .stroke(Stroke::new(1.0_f32, WARNING))
+            .corner_radius(10)
+            .inner_margin(12)
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button("Not now").clicked() {
-                        self.show_update_prompt = false;
-                    }
-                    if ui.add(egui::Button::new("Continue").fill(ACCENT)).clicked() {
-                        if self.install_update_selected {
-                            self.start_update_install(release.clone());
-                        } else {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!("DSweep {} is available", release.version))
+                                .strong()
+                                .color(WARNING),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.checkbox(
+                                &mut self.install_update_selected,
+                                "Download, verify, and install this update",
+                            );
+                            ui.hyperlink_to("Release notes", &release.page_url);
+                        });
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Dismiss").clicked() {
                             self.show_update_prompt = false;
                         }
-                    }
+                        if ui
+                            .add_enabled(
+                                self.install_update_selected,
+                                egui::Button::new("Update now").fill(ACCENT),
+                            )
+                            .clicked()
+                        {
+                            self.start_update_install(release.clone());
+                        }
+                    });
                 });
             });
+        ui.add_space(12.0);
     }
 
     fn update_progress_window(&mut self, ctx: &egui::Context) {
@@ -1029,17 +1418,176 @@ impl DSweepApp {
     }
 }
 
+fn section_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).small().strong().color(MUTED));
+}
+
+fn empty_results(ui: &mut egui::Ui, scanning: bool) {
+    let size = egui::vec2(
+        ui.available_width(),
+        ui.available_height().clamp(180.0, 300.0),
+    );
+    ui.allocate_ui_with_layout(
+        size,
+        egui::Layout::centered_and_justified(egui::Direction::TopDown),
+        |ui| {
+            egui::Frame::new()
+                .fill(CARD)
+                .stroke(Stroke::new(1.0_f32, BORDER))
+                .corner_radius(14)
+                .inner_margin(egui::Margin::symmetric(38, 24))
+                .show(ui, |ui| {
+                    ui.set_max_width(420.0);
+                    if scanning {
+                        ui.spinner();
+                        ui.label(RichText::new("Mapping your storage...").size(20.0).strong());
+                        ui.label(
+                            RichText::new("Results will appear here when the scan completes.")
+                                .color(MUTED),
+                        );
+                    } else {
+                        status_pill(ui, "LOCAL ONLY", SUCCESS);
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("No scan results yet").size(21.0).strong());
+                        ui.label(
+                            RichText::new(
+                                "Choose a folder above, select the scan mode, then start scanning.",
+                            )
+                            .color(MUTED),
+                        );
+                    }
+                });
+        },
+    );
+}
+
+fn metric_card(ui: &mut egui::Ui, label: &str, value: &str, detail: &str, color: Color32) {
+    let width = ui.available_width();
+    egui::Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(12)
+        .inner_margin(14)
+        .show(ui, |ui| {
+            ui.set_min_width((width - 28.0).max(80.0));
+            ui.set_min_height(76.0);
+            ui.horizontal(|ui| {
+                let rect = ui.allocate_space(egui::vec2(8.0, 40.0)).1;
+                ui.painter().rect_filled(rect, 4.0, color);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(label).small().strong().color(MUTED));
+                    ui.label(RichText::new(value).size(22.0).strong().color(TEXT));
+                    ui.label(RichText::new(detail).small().color(MUTED));
+                });
+            });
+        });
+}
+
+fn status_pill(ui: &mut egui::Ui, label: &str, color: Color32) {
+    egui::Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(
+            color.r(),
+            color.g(),
+            color.b(),
+            28,
+        ))
+        .stroke(Stroke::new(1.0_f32, color))
+        .corner_radius(20)
+        .inner_margin(egui::Margin::symmetric(10, 5))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let rect = ui.allocate_space(egui::vec2(7.0, 7.0)).1;
+                ui.painter().circle_filled(rect.center(), 3.0, color);
+                ui.label(RichText::new(label).small().strong().color(color));
+            });
+        });
+}
+
+fn tag_badge(ui: &mut egui::Ui, label: &str, color: Color32) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(100.0, 26.0),
+        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+        |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(
+                    color.r(),
+                    color.g(),
+                    color.b(),
+                    24,
+                ))
+                .stroke(Stroke::new(1.0_f32, color))
+                .corner_radius(12)
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(label).small().strong().color(color))
+                            .truncate(),
+                    );
+                });
+        },
+    );
+}
+
+fn file_color(file: &FileEntry) -> Color32 {
+    if file.large {
+        ACCENT
+    } else if file.cache {
+        WARNING
+    } else if file.log {
+        Color32::from_rgb(86, 156, 214)
+    } else if file.hidden {
+        Color32::from_rgb(180, 130, 220)
+    } else {
+        MUTED
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn parent_path(path: &Path) -> String {
+    path.parent()
+        .map(|parent| parent.display().to_string())
+        .unwrap_or_default()
+}
+
+fn paint_background_grid(ui: &egui::Ui) {
+    let mut rect = ui.max_rect();
+    rect.max.y = (rect.top() + 250.0).min(rect.bottom());
+    let painter = ui.painter();
+    let grid = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 3));
+    let step = 48.0;
+    let mut x = rect.left();
+    while x < rect.right() {
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            grid,
+        );
+        x += step;
+    }
+    let mut y = rect.top();
+    while y < rect.bottom() {
+        painter.line_segment(
+            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            grid,
+        );
+        y += step;
+    }
+}
+
 impl eframe::App for DSweepApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_scan();
         self.poll_background();
         self.sidebar(ctx);
+        self.ai_advisor_panel(ctx);
         self.main_panel(ctx);
         self.hdd_confirmation(ctx);
         self.confirmation(ctx);
         self.ai_settings_window(ctx);
-        self.ai_advisor_window(ctx);
-        self.update_prompt_window(ctx);
         self.update_progress_window(ctx);
         if self.scan.is_some()
             || self.ai_request.is_some()

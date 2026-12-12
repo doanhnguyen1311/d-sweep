@@ -4,7 +4,7 @@ DSweep is a native Linux disk-cleanup application written in Rust. It scans
 large directory trees, explains what is consuming storage, and moves only
 user-selected files to the desktop Trash.
 
-Version 0.3.0 supports Wayland with an X11 fallback.
+Version 0.3.1 supports Wayland with an X11 fallback.
 
 ## Features
 
@@ -113,7 +113,7 @@ user is not root.
 For a local package:
 
 ```bash
-sudo apt-get install ./dsweep_0.3.0_amd64.deb
+sudo apt-get install ./dsweep_0.3.1_amd64.deb
 ```
 
 ## Use
@@ -161,8 +161,8 @@ cargo test --locked
 Artifacts:
 
 ```text
-dist/dsweep_0.3.0_amd64.deb
-dist/dsweep_0.3.0_amd64.deb.sha256
+dist/dsweep_0.3.1_amd64.deb
+dist/dsweep_0.3.1_amd64.deb.sha256
 ```
 
 The checksum file contains a portable relative filename suitable for
