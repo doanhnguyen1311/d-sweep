@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=DSweep
+GenericName=Disk Cleaner
+Comment=Find large, hidden, cache, and log files safely
+Exec=dsweep
+Icon=dsweep
+Terminal=false
+Categories=Utility;FileTools;
+Keywords=disk;cleaner;cache;log;storage;trash;
+StartupNotify=true
