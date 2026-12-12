@@ -1,4 +1,5 @@
 mod scanner;
+mod storage;
 
 use std::{
     collections::HashSet,
@@ -11,6 +12,7 @@ use std::{
 
 use eframe::egui::{self, Color32, RichText};
 use scanner::{FileEntry, ScanOptions, ScanResult};
+use storage::HddMount;
 
 const ACCENT: Color32 = Color32::from_rgb(255, 82, 45);
 const BG: Color32 = Color32::from_rgb(20, 22, 24);
@@ -56,6 +58,7 @@ struct DSweepApp {
     root_input: String,
     scanned_root: Option<PathBuf>,
     threshold_mb: u64,
+    multithreaded: bool,
     filter: Filter,
     search: String,
     files: Vec<FileEntry>,
@@ -69,6 +72,13 @@ struct DSweepApp {
     errors: u64,
     status: String,
     confirm_trash: bool,
+    pending_scan: Option<PendingScan>,
+}
+
+#[derive(Clone)]
+struct PendingScan {
+    root: PathBuf,
+    hdds: Vec<HddMount>,
 }
 
 impl DSweepApp {
@@ -89,6 +99,7 @@ impl DSweepApp {
             root_input: home.display().to_string(),
             scanned_root: None,
             threshold_mb: 100,
+            multithreaded: true,
             filter: Filter::All,
             search: String::new(),
             files: Vec::new(),
@@ -102,10 +113,11 @@ impl DSweepApp {
             errors: 0,
             status: "Choose a folder, then start a scan.".into(),
             confirm_trash: false,
+            pending_scan: None,
         }
     }
 
-    fn start_scan(&mut self) {
+    fn request_scan(&mut self) {
         let root = PathBuf::from(self.root_input.trim());
         if !root.is_dir() {
             self.status = "The scan path is not a readable directory.".into();
@@ -119,17 +131,52 @@ impl DSweepApp {
                 return;
             }
         };
+        match storage::detect_hdd_mounts(&root) {
+            Ok(hdds) if !hdds.is_empty() => {
+                self.status = format!(
+                    "Detected {} HDD mount(s). Waiting for confirmation.",
+                    hdds.len()
+                );
+                self.pending_scan = Some(PendingScan { root, hdds });
+            }
+            Ok(_) => self.begin_scan(root, Vec::new()),
+            Err(error) => {
+                self.begin_scan(root, Vec::new());
+                self.status = format!("Storage detection unavailable ({error}); {}", self.status);
+            }
+        }
+    }
+
+    fn begin_scan(&mut self, root: PathBuf, excluded_roots: Vec<PathBuf>) {
+        self.pending_scan = None;
         self.root_input = root.display().to_string();
         self.scanned_root = Some(root.clone());
         self.files.clear();
         self.normalized_paths.clear();
         self.visible.clear();
         self.selected.clear();
-        self.status = "Scanning...".into();
+        let threads = if self.multithreaded {
+            // ponytail: cap disk pressure at 8 workers; raise only with device benchmarks.
+            thread::available_parallelism()
+                .map(|count| count.get().min(8))
+                .unwrap_or(4)
+        } else {
+            1
+        };
+        self.status = if excluded_roots.is_empty() {
+            format!("Scanning with {threads} thread(s)...")
+        } else {
+            format!(
+                "Scanning with {threads} thread(s); skipping {} HDD mount(s)...",
+                excluded_roots.len()
+            )
+        };
         self.scan_started = Some(Instant::now());
 
         let options = ScanOptions {
             large_threshold: self.threshold_mb.saturating_mul(1024 * 1024),
+            threads,
+            excluded_roots,
         };
         let (sender, receiver) = mpsc::channel();
         thread::spawn(move || {
@@ -315,7 +362,7 @@ impl DSweepApp {
 
                 ui.label(RichText::new("Folder to scan").strong());
                 ui.horizontal(|ui| {
-                    let scanning = self.scan.is_some();
+                    let scanning = self.scan.is_some() || self.pending_scan.is_some();
                     let path_width = (ui.available_width() - 190.0).max(180.0);
                     ui.add_enabled(
                         !scanning,
@@ -328,12 +375,18 @@ impl DSweepApp {
                     {
                         self.root_input = PathBuf::from(home).display().to_string();
                     }
-                    let scan_label = if scanning { "Scanning..." } else { "Scan now" };
+                    let scan_label = if self.pending_scan.is_some() {
+                        "Confirm HDD"
+                    } else if self.scan.is_some() {
+                        "Scanning..."
+                    } else {
+                        "Scan now"
+                    };
                     if ui
                         .add_enabled(!scanning, egui::Button::new(scan_label).fill(ACCENT))
                         .clicked()
                     {
-                        self.start_scan();
+                        self.request_scan();
                     }
                 });
                 ui.horizontal(|ui| {
@@ -348,6 +401,10 @@ impl DSweepApp {
                             .small()
                             .color(MUTED),
                     );
+                    ui.separator();
+                    ui.add_enabled_ui(self.scan.is_none() && self.pending_scan.is_none(), |ui| {
+                        ui.checkbox(&mut self.multithreaded, "Multithreaded scan");
+                    });
                 });
 
                 ui.add_space(14.0);
@@ -453,6 +510,53 @@ impl DSweepApp {
                 });
             });
     }
+
+    fn hdd_confirmation(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_scan.clone() else {
+            return;
+        };
+
+        egui::Window::new("HDD detected")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label("Do you want DSweep to scan these HDD mount(s)?");
+                ui.add_space(8.0);
+                for hdd in &pending.hdds {
+                    ui.label(format!("{} ({})", hdd.mount_point.display(), hdd.device));
+                }
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(if self.multithreaded {
+                        "The selected mode is multithreaded."
+                    } else {
+                        "The selected mode is single-threaded."
+                    })
+                    .small()
+                    .color(MUTED),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Skip HDD").clicked() {
+                        self.pending_scan = None;
+                        match exclusions_after_skipping_hdds(&pending.hdds) {
+                            Some(excluded) => {
+                                self.begin_scan(pending.root.clone(), excluded);
+                            }
+                            None => {
+                                self.status =
+                                    "Scan cancelled because the selected folder is on an HDD."
+                                        .into();
+                            }
+                        }
+                    }
+                    if ui.add(egui::Button::new("Scan HDD").fill(ACCENT)).clicked() {
+                        self.begin_scan(pending.root.clone(), Vec::new());
+                    }
+                });
+            });
+    }
 }
 
 impl eframe::App for DSweepApp {
@@ -460,6 +564,7 @@ impl eframe::App for DSweepApp {
         self.poll_scan();
         self.sidebar(ctx);
         self.main_panel(ctx);
+        self.hdd_confirmation(ctx);
         self.confirmation(ctx);
         if self.scan.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -520,6 +625,11 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
+fn exclusions_after_skipping_hdds(hdds: &[HddMount]) -> Option<Vec<PathBuf>> {
+    (!hdds.iter().any(|hdd| hdd.covers_root))
+        .then(|| hdds.iter().map(|hdd| hdd.mount_point.clone()).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -529,7 +639,7 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use super::{FileEntry, human_size, safe_trash};
+    use super::{FileEntry, HddMount, exclusions_after_skipping_hdds, human_size, safe_trash};
 
     #[test]
     fn formats_sizes() {
@@ -576,6 +686,26 @@ mod tests {
         assert!(error.contains("changed after the scan"));
         assert!(path.exists());
         fs::remove_dir_all(root).expect("clean fixture");
+    }
+
+    #[test]
+    fn skipping_nested_hdds_returns_exclusions_but_root_hdd_cancels() {
+        let nested = HddMount {
+            mount_point: "/media/archive".into(),
+            device: "/dev/sdb1".into(),
+            covers_root: false,
+        };
+        assert_eq!(
+            exclusions_after_skipping_hdds(std::slice::from_ref(&nested)),
+            Some(vec![nested.mount_point])
+        );
+
+        let root = HddMount {
+            mount_point: "/media/archive".into(),
+            device: "/dev/sdb1".into(),
+            covers_root: true,
+        };
+        assert_eq!(exclusions_after_skipping_hdds(&[root]), None);
     }
 
     fn entry_for(path: &Path) -> FileEntry {
