@@ -5,6 +5,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::UNIX_EPOCH;
 
 const DEFAULT_LARGE_FILE_BYTES: u64 = 100 * 1024 * 1024;
 const VIRTUAL_ROOTS: [&str; 4] = ["/dev", "/proc", "/run", "/sys"];
@@ -15,6 +16,7 @@ pub struct FileEntry {
     pub size: u64,
     pub device: u64,
     pub inode: u64,
+    pub modified_unix: Option<u64>,
     pub hidden: bool,
     pub log: bool,
     pub cache: bool,
@@ -234,6 +236,11 @@ fn process_item(
                 size,
                 device: metadata.dev(),
                 inode: metadata.ino(),
+                modified_unix: metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_secs()),
                 hidden: kinds.hidden,
                 log: kinds.log,
                 cache: kinds.cache,

@@ -1,5 +1,8 @@
+mod ai;
+mod config;
 mod scanner;
 mod storage;
+mod update;
 
 use std::{
     collections::HashSet,
@@ -10,9 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ai::AiFile;
+use config::AiSettings;
 use eframe::egui::{self, Color32, RichText};
 use scanner::{FileEntry, ScanOptions, ScanResult};
 use storage::HddMount;
+use update::ReleaseInfo;
 
 const ACCENT: Color32 = Color32::from_rgb(255, 82, 45);
 const BG: Color32 = Color32::from_rgb(20, 22, 24);
@@ -73,12 +79,34 @@ struct DSweepApp {
     status: String,
     confirm_trash: bool,
     pending_scan: Option<PendingScan>,
+    show_ai_settings: bool,
+    ai_settings: AiSettings,
+    ai_settings_draft: AiSettings,
+    ai_key_input: String,
+    ai_config_status: String,
+    ai_config_task: Option<Receiver<Result<AiConfigResult, String>>>,
+    show_ai_advisor: bool,
+    ai_question: String,
+    ai_answer: String,
+    ai_request_summary: String,
+    ai_request: Option<Receiver<Result<String, String>>>,
+    update_check: Option<Receiver<Result<Option<ReleaseInfo>, String>>>,
+    available_update: Option<ReleaseInfo>,
+    show_update_prompt: bool,
+    install_update_selected: bool,
+    update_install: Option<Receiver<Result<String, String>>>,
+    update_message: Option<String>,
 }
 
 #[derive(Clone)]
 struct PendingScan {
     root: PathBuf,
     hdds: Vec<HddMount>,
+}
+
+enum AiConfigResult {
+    KeyStatus(String),
+    Saved(AiSettings),
 }
 
 impl DSweepApp {
@@ -94,6 +122,15 @@ impl DSweepApp {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
+        let (ai_settings, ai_config_status) = match AiSettings::load() {
+            Ok(settings) => (settings, "API key status has not been checked.".into()),
+            Err(error) => (AiSettings::default(), format!("AI settings: {error}")),
+        };
+        let (update_sender, update_receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let result = update::check_latest(env!("CARGO_PKG_VERSION"));
+            let _ = update_sender.send(result);
+        });
 
         Self {
             root_input: home.display().to_string(),
@@ -114,6 +151,23 @@ impl DSweepApp {
             status: "Choose a folder, then start a scan.".into(),
             confirm_trash: false,
             pending_scan: None,
+            show_ai_settings: false,
+            ai_settings_draft: ai_settings.clone(),
+            ai_settings,
+            ai_key_input: String::new(),
+            ai_config_status,
+            ai_config_task: None,
+            show_ai_advisor: false,
+            ai_question: "Which of these files are likely safe cleanup candidates?".into(),
+            ai_answer: String::new(),
+            ai_request_summary: String::new(),
+            ai_request: None,
+            update_check: Some(update_receiver),
+            available_update: None,
+            show_update_prompt: false,
+            install_update_selected: false,
+            update_install: None,
+            update_message: None,
         }
     }
 
@@ -228,6 +282,189 @@ impl DSweepApp {
         }
     }
 
+    fn poll_background(&mut self) {
+        let update_check = match self.update_check.as_ref().map(Receiver::try_recv) {
+            Some(Ok(result)) => Some(result),
+            Some(Err(TryRecvError::Disconnected)) => {
+                Some(Err("Update check stopped unexpectedly.".into()))
+            }
+            Some(Err(TryRecvError::Empty)) | None => None,
+        };
+        if let Some(result) = update_check {
+            self.update_check = None;
+            match result {
+                Ok(Some(release)) => {
+                    self.available_update = Some(release);
+                    self.install_update_selected = false;
+                    self.show_update_prompt = true;
+                }
+                Ok(None) => {}
+                Err(error) => self.update_message = Some(error),
+            }
+        }
+
+        let config_result = match self.ai_config_task.as_ref().map(Receiver::try_recv) {
+            Some(Ok(result)) => Some(result),
+            Some(Err(TryRecvError::Disconnected)) => {
+                Some(Err("AI configuration task stopped unexpectedly.".into()))
+            }
+            Some(Err(TryRecvError::Empty)) | None => None,
+        };
+        if let Some(result) = config_result {
+            self.ai_config_task = None;
+            match result {
+                Ok(AiConfigResult::KeyStatus(status)) => self.ai_config_status = status,
+                Ok(AiConfigResult::Saved(settings)) => {
+                    self.ai_settings = settings.clone();
+                    self.ai_settings_draft = settings;
+                    self.ai_key_input.clear();
+                    self.ai_config_status = "AI configuration saved.".into();
+                }
+                Err(error) => self.ai_config_status = error,
+            }
+        }
+
+        let ai_result = match self.ai_request.as_ref().map(Receiver::try_recv) {
+            Some(Ok(result)) => Some(result),
+            Some(Err(TryRecvError::Disconnected)) => {
+                Some(Err("AI request stopped unexpectedly.".into()))
+            }
+            Some(Err(TryRecvError::Empty)) | None => None,
+        };
+        if let Some(result) = ai_result {
+            self.ai_request = None;
+            self.ai_answer = match result {
+                Ok(answer) => answer,
+                Err(error) => format!("AI request failed: {error}"),
+            };
+        }
+
+        let install_result = match self.update_install.as_ref().map(Receiver::try_recv) {
+            Some(Ok(result)) => Some(result),
+            Some(Err(TryRecvError::Disconnected)) => {
+                Some(Err("Update installation stopped unexpectedly.".into()))
+            }
+            Some(Err(TryRecvError::Empty)) | None => None,
+        };
+        if let Some(result) = install_result {
+            self.update_install = None;
+            self.update_message = Some(match result {
+                Ok(message) => format!("{message}. Restart DSweep to use the new version."),
+                Err(error) => format!("Update failed: {error}"),
+            });
+        }
+    }
+
+    fn start_ai_request(&mut self) {
+        let files = self.ai_files();
+        if files.is_empty() {
+            self.ai_answer = "Run a scan before asking AI.".into();
+            return;
+        }
+
+        let settings = self.ai_settings.clone();
+        let question = self.ai_question.clone();
+        self.ai_request_summary = format!(
+            "AI request uses metadata for {} file(s) and targets {}.",
+            files.len(),
+            settings.base_url
+        );
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let result = config::get_api_key(&settings.base_url).and_then(|key| {
+                let key = key.ok_or_else(|| "Configure an API key first.".to_string())?;
+                ai::ask_ai(&settings, &key, &question, &files)
+            });
+            let _ = sender.send(result);
+        });
+        self.ai_answer.clear();
+        self.ai_request = Some(receiver);
+    }
+
+    fn start_key_status_check(&mut self) {
+        let base_url = self.ai_settings.base_url.clone();
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let result = config::get_api_key(&base_url).map(|key| {
+                AiConfigResult::KeyStatus(if key.is_some() {
+                    "API key is stored in the OS keyring.".into()
+                } else {
+                    "No API key is stored yet.".into()
+                })
+            });
+            let _ = sender.send(result);
+        });
+        self.ai_config_status = "Checking the OS keyring...".into();
+        self.ai_config_task = Some(receiver);
+    }
+
+    fn start_ai_config_save(&mut self) {
+        let current = self.ai_settings.clone();
+        let draft = self.ai_settings_draft.clone();
+        let new_key = self.ai_key_input.clone();
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let result =
+                save_ai_configuration(&current, draft, &new_key).map(AiConfigResult::Saved);
+            let _ = sender.send(result);
+        });
+        self.ai_config_status = "Saving AI configuration...".into();
+        self.ai_config_task = Some(receiver);
+    }
+
+    fn start_api_key_delete(&mut self) {
+        let base_url = self.ai_settings.base_url.clone();
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let result = config::delete_api_key(&base_url)
+                .map(|()| AiConfigResult::KeyStatus("Stored API key deleted.".into()));
+            let _ = sender.send(result);
+        });
+        self.ai_config_status = "Deleting the stored API key...".into();
+        self.ai_config_task = Some(receiver);
+    }
+
+    fn ai_files(&self) -> Vec<AiFile> {
+        let indices: Vec<usize> = if self.selected.is_empty() {
+            self.visible.iter().copied().take(100).collect()
+        } else {
+            self.files
+                .iter()
+                .enumerate()
+                .filter_map(|(index, file)| self.selected.contains(&file.path).then_some(index))
+                .take(100)
+                .collect()
+        };
+
+        indices
+            .into_iter()
+            .map(|index| {
+                let file = &self.files[index];
+                let category = file_tags(file);
+                AiFile {
+                    path: file.path.to_string_lossy().into_owned(),
+                    size: file.size,
+                    category: if category.is_empty() {
+                        "OTHER".into()
+                    } else {
+                        category
+                    },
+                    modified_unix: file.modified_unix,
+                }
+            })
+            .collect()
+    }
+
+    fn start_update_install(&mut self, release: ReleaseInfo) {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sender.send(update::download_verify_and_install(&release));
+        });
+        self.update_install = Some(receiver);
+        self.update_message = None;
+        self.show_update_prompt = false;
+    }
+
     fn refresh_visible(&mut self) {
         let query = self.search.to_lowercase();
         let filter = self.filter;
@@ -339,8 +576,32 @@ impl DSweepApp {
                     );
                 }
 
+                ui.add_space(24.0);
+                ui.label(RichText::new("TOOLS").small().color(MUTED));
+                if ui.button("AI settings").clicked() {
+                    self.ai_settings_draft = self.ai_settings.clone();
+                    self.ai_key_input.clear();
+                    self.show_ai_settings = true;
+                    if self.ai_config_task.is_none() {
+                        self.start_key_status_check();
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        !self.files.is_empty() && self.ai_config_task.is_none(),
+                        egui::Button::new("Ask AI"),
+                    )
+                    .clicked()
+                {
+                    self.show_ai_advisor = true;
+                }
+
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.label(RichText::new("Rust / Wayland").small().color(MUTED));
+                    ui.label(
+                        RichText::new(format!("v{} / Rust / Linux", env!("CARGO_PKG_VERSION")))
+                            .small()
+                            .color(MUTED),
+                    );
                 });
             });
     }
@@ -478,6 +739,9 @@ impl DSweepApp {
 
                 ui.separator();
                 ui.label(RichText::new(&self.status).small().color(MUTED));
+                if let Some(message) = &self.update_message {
+                    ui.label(RichText::new(message).small().color(MUTED));
+                }
             });
     }
 
@@ -557,19 +821,273 @@ impl DSweepApp {
                 });
             });
     }
+
+    fn ai_settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_ai_settings {
+            return;
+        }
+
+        let mut open = true;
+        egui::Window::new("AI configuration")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                ui.label("Connect your own OpenAI-compatible provider or private proxy.");
+                ui.add_space(8.0);
+                ui.label(RichText::new("Base URL / proxy").strong());
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ai_settings_draft.base_url)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("https://api.openai.com/v1"),
+                );
+                ui.label(RichText::new("Model").strong());
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ai_settings_draft.model)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Provider model ID"),
+                );
+                ui.label(RichText::new("API key").strong());
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ai_key_input)
+                        .password(true)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Leave blank to keep the stored key"),
+                );
+                ui.label(
+                    RichText::new("The key is stored only in the OS keyring, never ai.json.")
+                        .small()
+                        .color(MUTED),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "Stored-key actions apply to the saved provider: {}",
+                        self.ai_settings.base_url
+                    ))
+                    .small()
+                    .color(MUTED),
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new(&self.ai_config_status).small().color(MUTED));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let idle = self.ai_config_task.is_none() && self.ai_request.is_none();
+                    if ui
+                        .add_enabled(idle, egui::Button::new("Save").fill(ACCENT))
+                        .clicked()
+                    {
+                        self.start_ai_config_save();
+                    }
+                    if ui
+                        .add_enabled(idle, egui::Button::new("Delete key for saved provider"))
+                        .clicked()
+                    {
+                        self.start_api_key_delete();
+                    }
+                });
+            });
+        self.show_ai_settings = open;
+        if !open {
+            self.ai_key_input.clear();
+            self.ai_settings_draft = self.ai_settings.clone();
+        }
+    }
+
+    fn ai_advisor_window(&mut self, ctx: &egui::Context) {
+        if !self.show_ai_advisor {
+            return;
+        }
+
+        let mut open = true;
+        egui::Window::new("Ask AI about scan results")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([680.0, 520.0])
+            .show(ctx, |ui| {
+                if self.ai_request.is_some() {
+                    ui.label(&self.ai_request_summary);
+                } else {
+                    let count = if self.selected.is_empty() {
+                        self.visible.len().min(100)
+                    } else {
+                        self.selected.len().min(100)
+                    };
+                    ui.label(format!(
+                        "Ready to send metadata for {count} {} file(s) to {}, never file contents.",
+                        if self.selected.is_empty() {
+                            "visible"
+                        } else {
+                            "selected"
+                        },
+                        self.ai_settings.base_url
+                    ));
+                }
+                ui.label(
+                    RichText::new("AI advice is informational and cannot select or delete files.")
+                        .small()
+                        .color(MUTED),
+                );
+                ui.add_space(8.0);
+                ui.add_enabled(
+                    self.ai_request.is_none(),
+                    egui::TextEdit::multiline(&mut self.ai_question)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(3),
+                );
+                if ui
+                    .add_enabled(
+                        self.ai_request.is_none()
+                            && self.ai_config_task.is_none()
+                            && !self.files.is_empty(),
+                        egui::Button::new("Ask AI").fill(ACCENT),
+                    )
+                    .clicked()
+                {
+                    self.start_ai_request();
+                }
+                if self.ai_request.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Waiting for the configured AI provider...");
+                    });
+                }
+                if !self.ai_answer.is_empty() {
+                    ui.separator();
+                    ui.label(RichText::new(&self.ai_request_summary).small().color(MUTED));
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(&self.ai_answer).wrap().selectable(true));
+                        });
+                }
+            });
+        self.show_ai_advisor = open;
+    }
+
+    fn update_prompt_window(&mut self, ctx: &egui::Context) {
+        if !self.show_update_prompt {
+            return;
+        }
+        let Some(release) = self.available_update.clone() else {
+            self.show_update_prompt = false;
+            return;
+        };
+
+        egui::Window::new("DSweep update available")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "DSweep {} is available. You are running {}.",
+                    release.version,
+                    env!("CARGO_PKG_VERSION")
+                ));
+                ui.hyperlink_to("View release notes", &release.page_url);
+                ui.add_space(10.0);
+                ui.checkbox(
+                    &mut self.install_update_selected,
+                    format!("Install DSweep {} now", release.version),
+                );
+                ui.label(
+                    RichText::new("Nothing is downloaded unless this box is checked.")
+                        .small()
+                        .color(MUTED),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Not now").clicked() {
+                        self.show_update_prompt = false;
+                    }
+                    if ui.add(egui::Button::new("Continue").fill(ACCENT)).clicked() {
+                        if self.install_update_selected {
+                            self.start_update_install(release.clone());
+                        } else {
+                            self.show_update_prompt = false;
+                        }
+                    }
+                });
+            });
+    }
+
+    fn update_progress_window(&mut self, ctx: &egui::Context) {
+        if self.update_install.is_none() {
+            return;
+        }
+        egui::Window::new("Installing update")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Downloading, verifying, and waiting for system authorization...");
+                });
+            });
+    }
 }
 
 impl eframe::App for DSweepApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_scan();
+        self.poll_background();
         self.sidebar(ctx);
         self.main_panel(ctx);
         self.hdd_confirmation(ctx);
         self.confirmation(ctx);
-        if self.scan.is_some() {
+        self.ai_settings_window(ctx);
+        self.ai_advisor_window(ctx);
+        self.update_prompt_window(ctx);
+        self.update_progress_window(ctx);
+        if self.scan.is_some()
+            || self.ai_request.is_some()
+            || self.ai_config_task.is_some()
+            || self.update_check.is_some()
+            || self.update_install.is_some()
+        {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
+}
+
+fn save_ai_configuration(
+    current: &AiSettings,
+    mut draft: AiSettings,
+    new_key: &str,
+) -> Result<AiSettings, String> {
+    draft.base_url = draft.base_url.trim().trim_end_matches('/').to_string();
+    draft.model = draft.model.trim().to_string();
+    ai::validate_base_url(&draft.base_url)?;
+    if draft.model.trim().is_empty() {
+        return Err("AI model cannot be empty".into());
+    }
+    let current_base_url = current.base_url.trim().trim_end_matches('/');
+    if draft.base_url != current_base_url && new_key.is_empty() {
+        return Err("Enter a new API key when changing the AI provider URL.".into());
+    }
+
+    if new_key.is_empty() {
+        draft.save()?;
+        return Ok(draft);
+    }
+
+    let previous_key = config::get_api_key(&draft.base_url)?;
+    config::set_api_key(&draft.base_url, new_key)?;
+    if let Err(save_error) = draft.save() {
+        let rollback = match previous_key {
+            Some(key) => config::set_api_key(&draft.base_url, &key),
+            None => config::delete_api_key(&draft.base_url),
+        };
+        return Err(match rollback {
+            Ok(()) => save_error,
+            Err(rollback_error) => {
+                format!("{save_error}; API key rollback also failed: {rollback_error}")
+            }
+        });
+    }
+    Ok(draft)
 }
 
 fn safe_trash(root: &Path, file: &FileEntry) -> Result<(), String> {
@@ -715,6 +1233,11 @@ mod tests {
             size: metadata.len(),
             device: metadata.dev(),
             inode: metadata.ino(),
+            modified_unix: metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs()),
             hidden: false,
             log: false,
             cache: false,
